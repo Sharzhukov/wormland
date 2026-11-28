@@ -336,7 +336,11 @@ pub fn render_ui_system(
     cam_q: Query<(&Camera, &GlobalTransform), With<MainCamera3d>>,
 ) {
     let dt = time.delta_seconds();
-    let ctx = egui_ctx.ctx_mut();
+    // На Windows primary window может попасть в ECS после первого PreUpdate.
+    // В этот кадр пропускаем UI вместо падения всего клиента.
+    let Some(ctx) = egui_ctx.try_ctx_mut() else {
+        return;
+    };
     if !ui_state.style_applied {
         apply_commercial_theme(ctx);
         ui_state.lobby_nick_edit = profile.nickname.clone();

@@ -1931,9 +1931,16 @@ pub fn handle_input_and_camera_system(
     >,
 ) {
     let dt = time.delta_seconds();
-    let ctx = egui_ctx.ctx_mut();
-    let ui_captures_mouse = ctx.wants_pointer_input() || ctx.is_pointer_over_area();
-    let ui_captures_kb = ctx.wants_keyboard_input();
+    // При создании окна на Windows egui-контекст может появиться на кадр позже.
+    // В этот кадр считаем, что UI не захватывает ввод, и не роняем игровой цикл.
+    let (ui_captures_mouse, ui_captures_kb) = if let Some(ctx) = egui_ctx.try_ctx_mut() {
+        (
+            ctx.wants_pointer_input() || ctx.is_pointer_over_area(),
+            ctx.wants_keyboard_input(),
+        )
+    } else {
+        (false, false)
+    };
 
     let mut mouse_delta = Vec2::ZERO;
     for ev in motion_evr.read() {
