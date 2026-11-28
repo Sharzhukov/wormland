@@ -1,0 +1,22 @@
+[package]
+name = "worms3d-client"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Worms 3D: Archipelago Wars — полноценный 3D-клиент игры на Bevy PBR + Egui + Rodio DSP"
+
+[[bin]]
+name = "worms3d"
+path = "src/main.rs"
+
+[dependencies]
+worms3d-shared.workspace = true
+worms3d-server.workspace = true
+bevy.workspace = true
+bevy_egui.workspace = true
+rodio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+rand.workspace = true

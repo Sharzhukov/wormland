@@ -1,0 +1,22 @@
+[package]
+name = "worms3d-server"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Worms 3D: Archipelago Wars — выделенный/локальный сервер (Radmin VPN + VPS + CLI терминал + Веб-панель)"
+
+[lib]
+name = "worms3d_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "worms3d-server"
+path = "src/main.rs"
+
+[dependencies]
+worms3d-shared.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+rand.workspace = true

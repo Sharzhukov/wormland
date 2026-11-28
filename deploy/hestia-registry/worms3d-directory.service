@@ -1,0 +1,19 @@
+[Unit]
+Description=Worms 3D public session registry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=worms3d
+Group=worms3d
+ExecStart=/usr/local/bin/worms3d-directory --bind 127.0.0.1:7790
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

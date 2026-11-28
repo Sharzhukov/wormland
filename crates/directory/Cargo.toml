@@ -1,0 +1,16 @@
+[package]
+name = "worms3d-directory"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Public session directory for Worms 3D"
+
+[[bin]]
+name = "worms3d-directory"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+worms3d-shared.workspace = true

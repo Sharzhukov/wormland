@@ -1,0 +1,29 @@
+/target/
+/dist/
+
+# Игровые сохранения и локальные данные
+/saves/*
+!/saves/.gitkeep
+
+# Секреты и локальная конфигурация
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.cargo/credentials.toml
+.cargo/config.local.toml
+
+# IDE и системные файлы
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Журналы и дампы
+*.log
+*.dmp
+*.core
+*.rs.bk

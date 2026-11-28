@@ -1,0 +1,12 @@
+[package]
+name = "worms3d-shared"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "Worms 3D: Archipelago Wars — общая 3D воксельная физика, биомы, оружие, скины, магазин и сетевой протокол"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
