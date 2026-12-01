@@ -146,6 +146,12 @@ pub struct ServerHandle {
 }
 
 impl ServerHandle {
+    pub fn is_finished(&self) -> bool {
+        self.join_handle
+            .as_ref()
+            .map_or(true, |handle| handle.is_finished())
+    }
+
     pub fn clone_admin_tx(&self) -> Option<mpsc::Sender<AdminCommandReq>> {
         self.admin_tx.lock().ok().map(|g| g.clone())
     }

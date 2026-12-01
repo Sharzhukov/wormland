@@ -8,8 +8,16 @@ Type=simple
 User=worms3d
 Group=worms3d
 ExecStart=/usr/local/bin/worms3d-directory --bind 127.0.0.1:7790
+Environment=WORMS3D_GAME_HOST=game.clashcloud.dev
+Environment=WORMS3D_PORT_START=7800
+Environment=WORMS3D_PORT_END=7809
+Environment=WORMS3D_MAX_REMOTE_SESSIONS=2
 Restart=always
 RestartSec=3
+CPUQuota=150%
+MemoryHigh=1536M
+MemoryMax=2G
+TasksMax=128
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict

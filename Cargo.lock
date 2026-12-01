@@ -4920,8 +4920,10 @@ dependencies = [
 name = "worms3d-directory"
 version = "1.0.0"
 dependencies = [
+ "rand",
  "serde",
  "serde_json",
+ "worms3d-server",
  "worms3d-shared",
 ]
 

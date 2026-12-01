@@ -1,9 +1,7 @@
 use crate::audio::GameAudio;
 use crate::net_client::GameNetResource;
 use crate::profile::{PlayerProfile, SavedServerEntry};
-use crate::scene3d::{
-    CameraController, ClientMatchState, MainCamera3d, MatchCamMode, ScreenState,
-};
+use crate::scene3d::{CameraController, ClientMatchState, MainCamera3d, MatchCamMode, ScreenState};
 use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy_egui::{egui, EguiContexts};
@@ -16,8 +14,8 @@ use worms3d_shared::cosmetics::{
     EyewearSkin, GraveSkin, HatSkin, OutfitSkin, PlayerColor, WeaponSkin,
 };
 use worms3d_shared::protocol::*;
-use worms3d_shared::weapons::{AmmoInventory, FireStyle, WeaponId};
 use worms3d_shared::voxel::ArenaLayout;
+use worms3d_shared::weapons::{AmmoInventory, FireStyle, WeaponId};
 
 const DEFAULT_DIRECTORY_URL: &str = "https://wormland.clashcloud.dev";
 
@@ -55,6 +53,7 @@ pub struct UiState {
     // Подключение к серверу (Radmin VPN / Dedicated IP:Port)
     pub join_addr_input: String,
     pub directory_url_input: String,
+    pub remote_session_name: String,
     pub fav_title_input: String,
 
     // Лобби, справка и чат
@@ -90,9 +89,10 @@ impl Default for UiState {
             host_public_addr_input: std::env::var("WORMS3D_PUBLIC_ADDR").unwrap_or_default(),
             host_reuse_running_server: true,
             host_settings: MatchSettings::default(),
-            join_addr_input: format!("127.0.0.1:{}", DEFAULT_GAME_PORT),
+            join_addr_input: "game.clashcloud.dev".to_string(),
             directory_url_input: std::env::var("WORMS3D_DIRECTORY_URL")
                 .unwrap_or_else(|_| DEFAULT_DIRECTORY_URL.to_string()),
+            remote_session_name: "Сервер игрока".to_string(),
             fav_title_input: "Сервер Друзей".to_string(),
             lobby_nick_edit: String::new(),
             chat_input: String::new(),
@@ -172,7 +172,11 @@ fn paint_color_dot(ui: &mut egui::Ui, rgb: [f32; 3], diameter: f32) {
     let c = rect.center();
     let r = diameter * 0.42;
     p.circle_filled(c, r, rgb_to_c32(rgb));
-    p.circle_stroke(c, r, Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190)));
+    p.circle_stroke(
+        c,
+        r,
+        Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 190)),
+    );
 }
 
 /// Рисует векторную золотую корону Хоста / Чемпиона
@@ -315,7 +319,12 @@ fn paint_stamina_gauge(ui: &mut egui::Ui, left: f32, max_v: f32, enabled: bool) 
         egui::ProgressBar::new(frac)
             .desired_width(142.0)
             .fill(fill_col)
-            .text(RichText::new(text).size(11.5).strong().color(Color32::WHITE)),
+            .text(
+                RichText::new(text)
+                    .size(11.5)
+                    .strong()
+                    .color(Color32::WHITE),
+            ),
     );
 }
 
@@ -355,6 +364,23 @@ pub fn render_ui_system(
     }
     net.poll_probe_results();
     net.poll_directory_sessions();
+    if let Some(result) = net.poll_remote_session() {
+        match result {
+            Ok(session) => match net.connect_to_server(
+                &session.address,
+                profile.nickname.clone(),
+                profile.preferred_color,
+                profile.loadout,
+            ) {
+                Ok(()) => {
+                    ui_state.lobby_nick_edit = profile.nickname.clone();
+                    match_state.screen = ScreenState::Lobby;
+                }
+                Err(error) => ui_state.notify(error, true),
+            },
+            Err(error) => ui_state.notify(error, true),
+        }
+    }
 
     if let Some(err) = net.last_error.take() {
         ui_state.notify(err, true);
@@ -387,7 +413,14 @@ pub fn render_ui_system(
             );
         }
         ScreenState::HostSetup => {
-            draw_host_setup(ctx, &mut ui_state, &mut match_state, &mut net, &profile, &audio);
+            draw_host_setup(
+                ctx,
+                &mut ui_state,
+                &mut match_state,
+                &mut net,
+                &profile,
+                &audio,
+            );
         }
         ScreenState::JoinServer => {
             draw_join_server(
@@ -400,7 +433,14 @@ pub fn render_ui_system(
             );
         }
         ScreenState::ServerBrowser => {
-            draw_server_browser(ctx, &mut ui_state, &mut match_state, &mut net, &profile, &audio);
+            draw_server_browser(
+                ctx,
+                &mut ui_state,
+                &mut match_state,
+                &mut net,
+                &profile,
+                &audio,
+            );
         }
         ScreenState::Lobby => {
             draw_lobby(
@@ -479,11 +519,8 @@ fn draw_top_profile_bar(ui: &mut egui::Ui, profile: &PlayerProfile) {
         ui.label(RichText::new(&profile.nickname).strong().size(15.0));
         ui.separator();
         ui.label(
-            RichText::new(format!(
-                "Ур. {}",
-                profile.level(),
-            ))
-            .color(Color32::from_rgb(148, 197, 255)),
+            RichText::new(format!("Ур. {}", profile.level(),))
+                .color(Color32::from_rgb(148, 197, 255)),
         );
         paint_crown_icon(ui, 14.0);
         ui.label(RichText::new(profile.wins.to_string()).color(Color32::from_rgb(148, 197, 255)));
@@ -730,17 +767,32 @@ fn draw_main_menu(
             ui.add_space(8.0);
             ui.separator();
             ui.label(
-                RichText::new("СЕТЕВАЯ ИГРА С ДРУЗЬЯМИ (ДО 10 ЧЕЛОВЕК)")
+                RichText::new("СЕТЕВАЯ ИГРА")
                     .strong()
                     .color(Color32::from_rgb(56, 189, 248)),
             );
+            if ui
+                .add_sized(
+                    [452.0, 44.0],
+                    egui::Button::new(RichText::new("СПИСОК СЕРВЕРОВ И СЕССИЙ").size(15.0).strong())
+                        .fill(Color32::from_rgb(72, 78, 145)),
+                )
+                .clicked()
+            {
+                audio.trigger(|a| a.ui_click = 1.0);
+                ui_state.directory_url_input = std::env::var("WORMS3D_DIRECTORY_URL")
+                    .unwrap_or_else(|_| DEFAULT_DIRECTORY_URL.to_string());
+                net.request_directory_sessions(&ui_state.directory_url_input);
+                match_state.screen = ScreenState::ServerBrowser;
+            }
 
+            ui.add_space(4.0);
             if ui
                 .add_sized(
                     [452.0, 38.0],
                     egui::Button::new(
-                        RichText::new("Создать онлайн-сервер (Radmin VPN / LAN / Лобби)")
-                            .size(14.5)
+                        RichText::new("СОЗДАТЬ ЛОКАЛЬНЫЙ СЕРВЕР (LAN / RADMIN)")
+                            .size(14.0)
                             .strong(),
                     )
                     .fill(Color32::from_rgb(16, 108, 178)),
@@ -750,45 +802,6 @@ fn draw_main_menu(
                 audio.trigger(|a| a.ui_click = 1.0);
                 ui_state.detected_ips = detect_network_endpoints();
                 match_state.screen = ScreenState::HostSetup;
-            }
-
-            ui.add_space(3.0);
-            if ui
-                .add_sized(
-                    [452.0, 38.0],
-                    egui::Button::new(
-                        RichText::new("Подключиться к серверу по IP:Port (Radmin VPN / VPS)")
-                            .size(14.5)
-                            .strong(),
-                    ),
-                )
-                .clicked()
-            {
-                audio.trigger(|a| a.ui_click = 1.0);
-                match_state.screen = ScreenState::JoinServer;
-            }
-
-            ui.add_space(3.0);
-            if ui
-                .add_sized(
-                    [452.0, 38.0],
-                    egui::Button::new(
-                        RichText::new("Публичный список серверов и сессий")
-                            .size(14.5)
-                            .strong(),
-                    )
-                    .fill(Color32::from_rgb(72, 78, 145)),
-                )
-                .clicked()
-            {
-                ui_state.directory_url_input = if ui_state.directory_url_input.trim().is_empty() {
-                    std::env::var("WORMS3D_DIRECTORY_URL")
-                        .unwrap_or_else(|_| DEFAULT_DIRECTORY_URL.to_string())
-                } else {
-                    ui_state.directory_url_input.clone()
-                };
-                net.request_directory_sessions(&ui_state.directory_url_input);
-                match_state.screen = ScreenState::ServerBrowser;
             }
 
             ui.add_space(8.0);
@@ -1089,25 +1102,56 @@ fn draw_server_browser(
     profile: &PlayerProfile,
     audio: &GameAudio,
 ) {
-    egui::Window::new("ПУБЛИЧНЫЕ СЕРВЕРЫ И СЕССИИ")
+    egui::Window::new("СЕТЕВАЯ ИГРА — СПИСОК СЕРВЕРОВ")
         .anchor(Align2::CENTER_CENTER, EguiVec2::ZERO)
         .resizable(true)
         .collapsible(false)
         .default_size(EguiVec2::new(760.0, 560.0))
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Адрес каталога:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut ui_state.directory_url_input)
-                        .hint_text("https://arena.example.ru")
-                        .desired_width(390.0),
-                );
-                if ui.button("Обновить").clicked() {
+                if ui.button("Обновить список").clicked() {
                     audio.trigger(|a| a.ui_click = 1.0);
-                    net.request_directory_sessions(&ui_state.directory_url_input);
+                    net.request_directory_sessions(DEFAULT_DIRECTORY_URL);
+                }
+                if ui.button("Создать сервер").clicked() {
+                    audio.trigger(|a| a.ui_click = 1.0);
+                    ui_state.detected_ips = detect_network_endpoints();
+                    match_state.screen = ScreenState::HostSetup;
+                }
+                if ui.button("Подключиться по имени / адресу").clicked() {
+                    audio.trigger(|a| a.ui_click = 1.0);
+                    match_state.screen = ScreenState::JoinServer;
                 }
             });
-            ui.label("Каталог доступен, когда хост запустил сервер с регистрацией в публичном registry.");
+            ui.label("Локальная сеть/Radmin — кнопка в главном меню. VPS-сессии работают через общий серверный пул.");
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Название новой VPS-сессии:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut ui_state.remote_session_name)
+                            .desired_width(250.0)
+                            .char_limit(40),
+                    );
+                    if ui
+                        .add_enabled(
+                            !net.remote_create_loading,
+                            egui::Button::new(if net.remote_create_loading {
+                                "Запускаю…"
+                            } else {
+                                "Создать на VPS"
+                            }),
+                        )
+                        .clicked()
+                    {
+                        audio.trigger(|a| a.ui_click = 1.0);
+                        net.request_remote_session(
+                            DEFAULT_DIRECTORY_URL,
+                            &ui_state.remote_session_name,
+                        );
+                    }
+                });
+                ui.label("На VPS одновременно доступно ограниченное число игровых мест.");
+            });
             ui.separator();
             if net.directory_loading {
                 ui.spinner();
@@ -1133,7 +1177,6 @@ fn draw_server_browser(
                                     session.max_players,
                                     session.phase.name_ru(),
                                 ));
-                                ui.monospace(&session.address);
                                 if !compatible {
                                     ui.colored_label(
                                         Color32::LIGHT_RED,
@@ -1175,7 +1218,7 @@ fn draw_join_server(
     profile: &mut PlayerProfile,
     audio: &GameAudio,
 ) {
-    egui::Window::new("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ (RADMIN VPN / ВЫДЕЛЕННЫЙ IP)")
+    egui::Window::new("ПОДКЛЮЧЕНИЕ К СЕРВЕРУ")
         .anchor(Align2::CENTER_CENTER, EguiVec2::ZERO)
         .resizable(false)
         .collapsible(false)
@@ -1210,8 +1253,10 @@ fn draw_join_server(
 
             ui.add_space(8.0);
             ui.label(
-                RichText::new("Адрес сервера (26.x.x.x:7777 для Radmin VPN, IP:7777 для VPS или 127.0.0.1:7777):")
-                    .strong(),
+                RichText::new(
+                    "Имя сервера (например, game.clashcloud.dev; порт по умолчанию — 7777):",
+                )
+                .strong(),
             );
             ui.horizontal(|ui| {
                 ui.add(
@@ -1220,7 +1265,10 @@ fn draw_join_server(
                         .font(FontId::monospace(15.0)),
                 );
                 if ui
-                    .add_enabled(!net.probing_in_progress, egui::Button::new("Проверить пинг"))
+                    .add_enabled(
+                        !net.probing_in_progress,
+                        egui::Button::new("Проверить пинг"),
+                    )
                     .clicked()
                 {
                     net.start_probe(&ui_state.join_addr_input);
@@ -1278,7 +1326,9 @@ fn draw_join_server(
             }
 
             ui.add_space(10.0);
-            ui.label(RichText::new("Избранные серверы (Radmin VPN / Выделенные серверы):").strong());
+            ui.label(
+                RichText::new("Избранные серверы (Radmin VPN / Выделенные серверы):").strong(),
+            );
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 let mut remove_idx = None;
                 let mut select_addr = None;
@@ -1332,7 +1382,8 @@ fn draw_join_server(
                         egui::TextEdit::singleline(&mut ui_state.fav_title_input)
                             .desired_width(180.0),
                     );
-                    if ui.button("+ Сохранить текущий IP в избранное").clicked() {
+                    if ui.button("+ Сохранить текущий IP в избранное").clicked()
+                    {
                         profile.saved_servers.push(SavedServerEntry {
                             title: ui_state.fav_title_input.clone(),
                             address: ui_state.join_addr_input.clone(),
@@ -1363,8 +1414,8 @@ fn draw_lobby(
     let my_id = net.my_player_id();
     let is_host = net.am_i_host();
     let lobby = net.lobby.clone();
-    let all_players_ready = lobby.players.len() >= 2
-        && lobby.players.iter().all(|p| p.is_bot || p.ready);
+    let all_players_ready =
+        lobby.players.len() >= 2 && lobby.players.iter().all(|p| p.is_bot || p.ready);
 
     egui::TopBottomPanel::top("lobby_header").show(ctx, |ui| {
         ui.horizontal(|ui| {
@@ -2315,15 +2366,9 @@ fn draw_in_match_hud(
                     .map(|p| rgb_to_c32(p.color.rgb()))
                     .unwrap_or(Color32::WHITE);
 
-                let rect = Rect::from_center_size(
-                    Pos2::new(vp.x, vp.y),
-                    EguiVec2::new(112.0, 30.0),
-                );
-                painter.rect_filled(
-                    rect,
-                    6.0,
-                    Color32::from_rgba_unmultiplied(8, 12, 22, 200),
-                );
+                let rect =
+                    Rect::from_center_size(Pos2::new(vp.x, vp.y), EguiVec2::new(112.0, 30.0));
+                painter.rect_filled(rect, 6.0, Color32::from_rgba_unmultiplied(8, 12, 22, 200));
                 painter.text(
                     Pos2::new(vp.x, vp.y - 6.0),
                     Align2::CENTER_CENTER,
@@ -2331,10 +2376,8 @@ fn draw_in_match_hud(
                     FontId::proportional(11.5),
                     p_col,
                 );
-                let bar_bg = Rect::from_center_size(
-                    Pos2::new(vp.x, vp.y + 7.5),
-                    EguiVec2::new(92.0, 7.0),
-                );
+                let bar_bg =
+                    Rect::from_center_size(Pos2::new(vp.x, vp.y + 7.5), EguiVec2::new(92.0, 7.0));
                 painter.rect_filled(bar_bg, 3.0, Color32::from_rgb(35, 42, 55));
                 let frac = (w.hp as f32 / w.max_hp.max(1) as f32).clamp(0.0, 1.0);
                 let bar_fg = Rect::from_min_size(bar_bg.min, EguiVec2::new(92.0 * frac, 7.0));
@@ -2386,8 +2429,7 @@ fn draw_in_match_hud(
                 let active_rgb = active_p.map(|p| p.color.rgb()).unwrap_or([1.0, 1.0, 1.0]);
 
                 ui.label(
-                    RichText::new(format!("Р{}•Х{}", snap.round_number, snap.turn_number))
-                        .strong(),
+                    RichText::new(format!("Р{}•Х{}", snap.round_number, snap.turn_number)).strong(),
                 );
                 paint_color_dot(ui, active_rgb, 13.0);
                 ui.colored_label(
@@ -2457,7 +2499,10 @@ fn draw_in_match_hud(
                     MatchCamMode::TacticalOrbit,
                     MatchCamMode::ThirdPersonAim,
                 ] {
-                    if ui.selectable_label(cam_ctrl.mode == cm, cm.name_ru()).clicked() {
+                    if ui
+                        .selectable_label(cam_ctrl.mode == cm, cm.name_ru())
+                        .clicked()
+                    {
                         cam_ctrl.mode = cm;
                     }
                 }
@@ -2626,9 +2671,7 @@ fn draw_in_match_hud(
                         FireStyle::ChargePower => {
                             "Зажмите ЛКМ/Enter для силы | ПКМ — прицел | WASD/Пробел — ход"
                         }
-                        FireStyle::TargetPoint => {
-                            "Наведите курсор на остров/мост и нажмите ЛКМ!"
-                        }
+                        FireStyle::TargetPoint => "Наведите курсор на остров/мост и нажмите ЛКМ!",
                         _ => "ЛКМ/Enter — применить | ПКМ — прицел/обзор",
                     };
                     ui.label(
@@ -2752,10 +2795,7 @@ fn draw_in_match_hud(
                         net.send(ClientPacket::ReturnToLobbyRequest);
                     }
                     if ui
-                        .add_sized(
-                            [250.0, 38.0],
-                            egui::Button::new("Выйти в главное меню"),
-                        )
+                        .add_sized([250.0, 38.0], egui::Button::new("Выйти в главное меню"))
                         .clicked()
                     {
                         match_state.match_end_modal = None;
@@ -2775,9 +2815,7 @@ fn draw_in_match_hud(
             .max_width(320.0)
             .show(ctx, |ui| {
                 ui.checkbox(&mut profile.audio_enabled, "Включить звук");
-                ui.add(
-                    egui::Slider::new(&mut profile.master_volume, 0.0..=1.0).text("Громкость"),
-                );
+                ui.add(egui::Slider::new(&mut profile.master_volume, 0.0..=1.0).text("Громкость"));
                 ui.checkbox(
                     &mut profile.follow_projectile_cam,
                     "Слежение камеры за ракетами",
@@ -2790,7 +2828,8 @@ fn draw_in_match_hud(
                     ui_state.show_rules_modal = true;
                 }
                 ui.separator();
-                if is_host && ui.button("Завершить бой и вернуть в лобби").clicked() {
+                if is_host && ui.button("Завершить бой и вернуть в лобби").clicked()
+                {
                     ui_state.show_esc_menu = false;
                     net.send(ClientPacket::ReturnToLobbyRequest);
                 }

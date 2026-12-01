@@ -21,7 +21,7 @@ fn print_usage() {
                            web      — Только графический сайт управления по IP:PORT
   --name <НАЗВАНИЕ>      Имя сервера в лобби и браузере серверов
   --max-players <2..10>  Максимум игроков на карте (по умолчанию 10)
-  --token <СЕКРЕТ>       Пароль/токен администратора для защиты Веб-панели на VPS
+  --token <СЕКРЕТ>       Пароль администратора (предпочтительно задать WORMS3D_ADMIN_PASSWORD)
   --directory-url <URL>  URL публичного каталога сессий, например https://arena.example.ru
   --public-addr <HOST:PORT> Публичный адрес этой сессии, например game.example.ru:7777
   --smoke-test           Автотест запуска сервера, команд CLI и остановки
@@ -114,7 +114,9 @@ fn main() {
     if smoke_test {
         let r1 = handle.execute_command("add_bot normal").unwrap_or_default();
         let r2 = handle.execute_command("add_bot pro").unwrap_or_default();
-        let r3 = handle.execute_command("biome halloween").unwrap_or_default();
+        let r3 = handle
+            .execute_command("biome halloween")
+            .unwrap_or_default();
         let r4 = handle.execute_command("start").unwrap_or_default();
         std::thread::sleep(Duration::from_millis(250));
         let r5 = handle.execute_command("status").unwrap_or_default();

@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{mpsc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use worms3d_server::{spawn_server, ServerConfig, ServerHandle, ServerUiMode};
 use worms3d_shared::cosmetics::{CosmeticLoadout, PlayerColor};
 use worms3d_shared::protocol::*;
@@ -38,6 +38,8 @@ pub struct GameNetResource {
     pub directory_error: Option<String>,
     pub directory_loading: bool,
     directory_result: Option<Arc<StdMutex<Option<Result<Vec<PublicSession>, String>>>>>,
+    pub remote_create_loading: bool,
+    remote_create_result: Option<Arc<StdMutex<Option<Result<PublicSession, String>>>>>,
 
     pub auto_local_server: Option<(String, ServerPublicInfo, u32)>,
     last_auto_probe: Option<Instant>,
@@ -52,14 +54,23 @@ impl GameNetResource {
             directory_error: None,
             directory_loading: false,
             directory_result: Some(Arc::new(StdMutex::new(None))),
+            remote_create_loading: false,
+            remote_create_result: Some(Arc::new(StdMutex::new(None))),
             ..Default::default()
         }
     }
 
     pub fn request_directory_sessions(&mut self, directory_url: &str) {
-        if self.directory_loading { return; }
-        let Some(shared) = self.directory_result.as_ref().cloned() else { return; };
-        let url = format!("{}/api/sessions", directory_url.trim().trim_end_matches('/'));
+        if self.directory_loading {
+            return;
+        }
+        let Some(shared) = self.directory_result.as_ref().cloned() else {
+            return;
+        };
+        let url = format!(
+            "{}/api/sessions",
+            directory_url.trim().trim_end_matches('/')
+        );
         self.directory_loading = true;
         self.directory_error = None;
         std::thread::spawn(move || {
@@ -67,23 +78,83 @@ impl GameNetResource {
                 .timeout_connect(Duration::from_secs(4))
                 .timeout_read(Duration::from_secs(6))
                 .build();
-            let result = agent.get(&url)
+            let result = agent
+                .get(&url)
                 .call()
                 .map_err(|e| format!("Не удалось загрузить список сессий: {}", e))
-                .and_then(|r| r.into_json::<Vec<PublicSession>>().map_err(|e| e.to_string()));
-            if let Ok(mut slot) = shared.lock() { *slot = Some(result); }
+                .and_then(|r| {
+                    r.into_json::<Vec<PublicSession>>()
+                        .map_err(|e| e.to_string())
+                });
+            if let Ok(mut slot) = shared.lock() {
+                *slot = Some(result);
+            }
         });
     }
 
     pub fn poll_directory_sessions(&mut self) {
-        let result = self.directory_result.as_ref().and_then(|r| r.lock().ok()?.take());
+        let result = self
+            .directory_result
+            .as_ref()
+            .and_then(|r| r.lock().ok()?.take());
         if let Some(result) = result {
             self.directory_loading = false;
             match result {
-                Ok(sessions) => { self.directory_sessions = sessions; self.directory_error = None; }
+                Ok(sessions) => {
+                    self.directory_sessions = sessions;
+                    self.directory_error = None;
+                }
                 Err(error) => self.directory_error = Some(error),
             }
         }
+    }
+
+    pub fn request_remote_session(&mut self, directory_url: &str, server_name: &str) {
+        if self.remote_create_loading {
+            return;
+        }
+        let Some(shared) = self.remote_create_result.as_ref().cloned() else {
+            return;
+        };
+        let url = format!("{}/api/create", directory_url.trim().trim_end_matches('/'));
+        let name = server_name.trim().chars().take(40).collect::<String>();
+        self.remote_create_loading = true;
+        std::thread::spawn(move || {
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(5))
+                .timeout_read(Duration::from_secs(10))
+                .build();
+            let result = match agent
+                .post(&url)
+                .send_json(serde_json::json!({"server_name": name}))
+            {
+                Ok(response) => response
+                    .into_json::<PublicSession>()
+                    .map_err(|e| e.to_string()),
+                Err(ureq::Error::Status(_, response)) => {
+                    let message = response.into_string().unwrap_or_default();
+                    let parsed = serde_json::from_str::<serde_json::Value>(&message)
+                        .ok()
+                        .and_then(|value| value.get("error")?.as_str().map(str::to_owned));
+                    Err(parsed.unwrap_or_else(|| "Не удалось создать VPS-сессию".to_string()))
+                }
+                Err(error) => Err(format!("Не удалось связаться с каталогом: {}", error)),
+            };
+            if let Ok(mut slot) = shared.lock() {
+                *slot = Some(result);
+            }
+        });
+    }
+
+    pub fn poll_remote_session(&mut self) -> Option<Result<PublicSession, String>> {
+        let result = self
+            .remote_create_result
+            .as_ref()
+            .and_then(|slot| slot.lock().ok()?.take());
+        if result.is_some() {
+            self.remote_create_loading = false;
+        }
+        result
     }
 
     pub fn now_ms() -> u64 {
@@ -206,7 +277,7 @@ impl GameNetResource {
         let mut stream = TcpStream::connect_timeout(&sock_addr, Duration::from_millis(2200))
             .map_err(|e| {
                 format!(
-                    "Не удалось подключиться к {} ({}). Проверьте IP, порт и Radmin VPN / файрвол!",
+                    "Не удалось подключиться к {} ({}). Проверьте DNS-имя, доступность TCP-порта 7777 и firewall VPS (включая Security Group провайдера).",
                     addr_with_port, e
                 )
             })?;
@@ -351,14 +422,19 @@ fn probe_with_timeout(addr_str: &str, timeout_ms: u64) -> Result<(ServerPublicIn
 
     let dur = Duration::from_millis(timeout_ms);
     let t0 = Instant::now();
-    let mut stream =
-        TcpStream::connect_timeout(&sock_addr, dur).map_err(|e| format!("Сервер недоступен ({})", e))?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, dur)
+        .map_err(|e| format!("Сервер недоступен ({})", e))?;
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(dur));
 
     let now_ms = GameNetResource::now_ms();
-    send_packet(&mut stream, &ClientPacket::PingInfo { client_time_ms: now_ms })
-        .map_err(|e| format!("Ошибка запроса: {}", e))?;
+    send_packet(
+        &mut stream,
+        &ClientPacket::PingInfo {
+            client_time_ms: now_ms,
+        },
+    )
+    .map_err(|e| format!("Ошибка запроса: {}", e))?;
 
     let _ = stream.set_nonblocking(true);
     let mut reader = FrameReader::default();

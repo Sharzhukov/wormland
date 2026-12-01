@@ -1,18 +1,33 @@
 use crate::{AdminCommandReq, WebDashboardState};
+use rand::RngCore;
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{IpAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
 struct WebCmdBody {
     command: String,
-    #[serde(default)]
-    token: String,
 }
+
+#[derive(Deserialize)]
+struct LoginBody {
+    password: String,
+}
+
+#[derive(Default)]
+struct WebAuthState {
+    sessions: HashMap<String, Instant>,
+    attempts: HashMap<IpAddr, (Instant, u8)>,
+}
+
+const ADMIN_SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+const LOGIN_WINDOW: Duration = Duration::from_secs(5 * 60);
+const MAX_LOGIN_ATTEMPTS: u8 = 8;
 
 pub fn spawn_web_panel(
     bind_addr: &str,
@@ -22,6 +37,19 @@ pub fn spawn_web_panel(
     admin_tx: mpsc::Sender<AdminCommandReq>,
     dashboard_state: Arc<Mutex<WebDashboardState>>,
 ) -> Result<u16, String> {
+    let admin_password = std::env::var("WORMS3D_ADMIN_PASSWORD")
+        .ok()
+        .filter(|password| !password.trim().is_empty())
+        .or_else(|| admin_token.filter(|password| !password.trim().is_empty()))
+        .unwrap_or_else(|| {
+            let mut bytes = [0u8; 24];
+            rand::rngs::OsRng.fill_bytes(&mut bytes);
+            let password = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+            eprintln!("[Безопасность] Пароль веб-панели создан автоматически: {password}");
+            password
+        });
+    let auth_state = Arc::new(Mutex::new(WebAuthState::default()));
+
     let listener = match TcpListener::bind(bind_addr) {
         Ok(l) => l,
         Err(first_err) => {
@@ -65,9 +93,11 @@ pub fn spawn_web_panel(
                     Ok((stream, _addr)) => {
                         let tx = admin_tx.clone();
                         let st = dashboard_state.clone();
-                        let tok = admin_token.clone();
+                        let password = admin_password.clone();
+                        let auth = auth_state.clone();
+                        let peer_ip = _addr.ip();
                         thread::spawn(move || {
-                            handle_http_connection(stream, tok, tx, st);
+                            handle_http_connection(stream, peer_ip, password, auth, tx, st);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -86,7 +116,9 @@ pub fn spawn_web_panel(
 
 fn handle_http_connection(
     mut stream: TcpStream,
-    admin_token: Option<String>,
+    peer_ip: IpAddr,
+    admin_password: String,
+    auth_state: Arc<Mutex<WebAuthState>>,
     admin_tx: mpsc::Sender<AdminCommandReq>,
     dashboard_state: Arc<Mutex<WebDashboardState>>,
 ) {
@@ -107,11 +139,9 @@ fn handle_http_connection(
     let mut parts = first_line.split_whitespace();
     let method = parts.next().unwrap_or("GET");
     let path = parts.next().unwrap_or("/");
+    let headers = req_str.split_once("\r\n\r\n").map(|(h, _)| h).unwrap_or("");
 
-    let body = req_str
-        .split_once("\r\n\r\n")
-        .map(|(_, b)| b)
-        .unwrap_or("");
+    let body = req_str.split_once("\r\n\r\n").map(|(_, b)| b).unwrap_or("");
 
     match (method, path) {
         ("GET", "/") | ("GET", "/index.html") => {
@@ -122,7 +152,92 @@ fn handle_http_connection(
                 DASHBOARD_HTML.as_bytes(),
             );
         }
+        ("POST", "/api/login") => {
+            let Ok(login) = serde_json::from_str::<LoginBody>(body) else {
+                return write_http_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"reply":"Некорректный запрос входа"}"#.as_bytes(),
+                );
+            };
+            let now = Instant::now();
+            let mut state = auth_state.lock().unwrap_or_else(|e| e.into_inner());
+            state
+                .attempts
+                .retain(|_, (at, _)| now.duration_since(*at) < LOGIN_WINDOW);
+            if state
+                .attempts
+                .get(&peer_ip)
+                .is_some_and(|(_, count)| *count >= MAX_LOGIN_ATTEMPTS)
+            {
+                return write_http_response(
+                    &mut stream,
+                    "429 Too Many Requests",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"reply":"Слишком много попыток. Подождите пять минут."}"#
+                        .as_bytes(),
+                );
+            }
+            if !constant_time_eq(login.password.as_bytes(), admin_password.as_bytes()) {
+                let entry = state.attempts.entry(peer_ip).or_insert((now, 0));
+                if now.duration_since(entry.0) >= LOGIN_WINDOW {
+                    *entry = (now, 0);
+                }
+                entry.1 = entry.1.saturating_add(1);
+                return write_http_response(
+                    &mut stream,
+                    "401 Unauthorized",
+                    "application/json; charset=utf-8",
+                    r#"{"ok":false,"reply":"Неверный пароль"}"#.as_bytes(),
+                );
+            }
+            state.attempts.remove(&peer_ip);
+            let mut bytes = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut bytes);
+            let session: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            state
+                .sessions
+                .retain(|_, created| now.duration_since(*created) < ADMIN_SESSION_TTL);
+            state.sessions.insert(session.clone(), now);
+            let secure = headers.lines().any(|line| {
+                line.split_once(':').is_some_and(|(name, value)| {
+                    name.eq_ignore_ascii_case("x-forwarded-proto")
+                        && value.trim().eq_ignore_ascii_case("https")
+                })
+            });
+            let cookie = format!(
+                "Set-Cookie: wormland_admin={}; Path=/; HttpOnly; SameSite=Strict; Max-Age={}{}\r\n",
+                session,
+                ADMIN_SESSION_TTL.as_secs(),
+                if secure { "; Secure" } else { "" }
+            );
+            write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                br#"{"ok":true}"#,
+                &cookie,
+            );
+        }
+        ("POST", "/api/logout") => {
+            if let Some(session) = cookie_value(headers, "wormland_admin") {
+                if let Ok(mut state) = auth_state.lock() {
+                    state.sessions.remove(&session);
+                }
+            }
+            write_http_response_with_headers(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                br#"{"ok":true}"#,
+                "Set-Cookie: wormland_admin=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0\r\n",
+            );
+        }
         ("GET", p) if p.starts_with("/api/state") => {
+            if !is_authenticated(headers, &auth_state) {
+                return unauthorized(&mut stream);
+            }
             let json = if let Ok(guard) = dashboard_state.lock() {
                 serde_json::to_string(&*guard).unwrap_or_else(|_| "{}".to_string())
             } else {
@@ -136,7 +251,13 @@ fn handle_http_connection(
             );
         }
         ("GET", "/api/sessions") => {
-            let directory_url = dashboard_state.lock().ok().and_then(|s| s.directory_url.clone());
+            if !is_authenticated(headers, &auth_state) {
+                return unauthorized(&mut stream);
+            }
+            let directory_url = dashboard_state
+                .lock()
+                .ok()
+                .and_then(|s| s.directory_url.clone());
             let Some(directory_url) = directory_url else {
                 return write_http_response(
                     &mut stream,
@@ -150,7 +271,9 @@ fn handle_http_connection(
                 .timeout_connect(Duration::from_secs(3))
                 .timeout_read(Duration::from_secs(4))
                 .build();
-            let result = agent.get(&url).call()
+            let result = agent
+                .get(&url)
+                .call()
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.into_string().map_err(|e| e.to_string()));
             match result {
@@ -164,11 +287,18 @@ fn handle_http_connection(
                     &mut stream,
                     "502 Bad Gateway",
                     "application/json; charset=utf-8",
-                    format!("{{\"error\":{}}}", serde_json::to_string(&e.to_string()).unwrap_or_default()).as_bytes(),
+                    format!(
+                        "{{\"error\":{}}}",
+                        serde_json::to_string(&e.to_string()).unwrap_or_default()
+                    )
+                    .as_bytes(),
                 ),
             }
         }
         ("POST", "/api/command") => {
+            if !is_authenticated(headers, &auth_state) {
+                return unauthorized(&mut stream);
+            }
             let Ok(parsed) = serde_json::from_str::<WebCmdBody>(body) else {
                 write_http_response(
                     &mut stream,
@@ -178,17 +308,6 @@ fn handle_http_connection(
                 );
                 return;
             };
-            if let Some(expected) = &admin_token {
-                if !expected.is_empty() && &parsed.token != expected {
-                    write_http_response(
-                        &mut stream,
-                        "403 Forbidden",
-                        "application/json; charset=utf-8",
-                        r#"{"ok":false,"reply":"Неверный токен администратора (--token)!"}"#.as_bytes(),
-                    );
-                    return;
-                }
-            }
             let (tx, rx) = mpsc::channel();
             let _ = admin_tx.send(AdminCommandReq {
                 command: parsed.command,
@@ -217,15 +336,70 @@ fn handle_http_connection(
 }
 
 fn write_http_response(stream: &mut TcpStream, status: &str, content_type: &str, body: &[u8]) {
+    write_http_response_with_headers(stream, status, content_type, body, "");
+}
+
+fn write_http_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+    extra_headers: &str,
+) {
     let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n{}Connection: close\r\n\r\n",
         status,
         content_type,
-        body.len()
+        body.len(),
+        extra_headers,
     );
     let _ = stream.write_all(header.as_bytes());
     let _ = stream.write_all(body);
     let _ = stream.flush();
+}
+
+fn unauthorized(stream: &mut TcpStream) {
+    write_http_response(
+        stream,
+        "401 Unauthorized",
+        "application/json; charset=utf-8",
+        r#"{"ok":false,"reply":"Требуется вход администратора"}"#.as_bytes(),
+    );
+}
+
+fn cookie_value(headers: &str, name: &str) -> Option<String> {
+    headers.lines().find_map(|line| {
+        let (header, value) = line.split_once(':')?;
+        if !header.eq_ignore_ascii_case("cookie") {
+            return None;
+        }
+        value.trim().split(';').find_map(|cookie| {
+            let (key, val) = cookie.trim().split_once('=')?;
+            key.eq(name).then(|| val.to_string())
+        })
+    })
+}
+
+fn is_authenticated(headers: &str, auth_state: &Arc<Mutex<WebAuthState>>) -> bool {
+    let Some(session) = cookie_value(headers, "wormland_admin") else {
+        return false;
+    };
+    let Ok(mut state) = auth_state.lock() else {
+        return false;
+    };
+    let now = Instant::now();
+    state
+        .sessions
+        .retain(|_, created| now.duration_since(*created) < ADMIN_SESSION_TTL);
+    state.sessions.contains_key(&session)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= (a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0)) as usize;
+    }
+    diff == 0
 }
 
 const DASHBOARD_HTML: &str = r##"<!DOCTYPE html>
@@ -326,6 +500,16 @@ const DASHBOARD_HTML: &str = r##"<!DOCTYPE html>
 </style>
 </head>
 <body>
+<div id="loginGate" style="max-width:440px;margin:12vh auto;padding:28px;background:#131c2e;border:1px solid #243554;border-radius:16px;">
+  <h2 style="margin-bottom:10px">Вход администратора</h2>
+  <p style="color:#94a3b8;margin-bottom:14px">Введите пароль для управления игровым сервером.</p>
+  <form onsubmit="loginAdmin(event)">
+    <input id="loginPassword" type="password" autocomplete="current-password" placeholder="Пароль" required style="width:100%;margin-bottom:10px">
+    <button class="primary" type="submit" style="width:100%">Войти</button>
+  </form>
+  <div id="loginError" class="toast" role="alert"></div>
+</div>
+<div id="adminApp" style="display:none">
 <header>
   <div class="brand">
     <h1 id="srvName">WORMS 3D: ARCHIPELAGO WARS — СЕРВЕР</h1>
@@ -335,7 +519,7 @@ const DASHBOARD_HTML: &str = r##"<!DOCTYPE html>
     <span class="badge live" id="phaseBadge">Загрузка...</span>
     <span class="badge" id="playersBadge">Игроки: 0/10</span>
     <span class="badge" id="uptimeBadge">00:00</span>
-    <input id="adminToken" type="password" placeholder="Токен админа (если задан)" style="width:185px;">
+    <button onclick="logoutAdmin()">Выйти</button>
   </div>
 </header>
 
@@ -457,19 +641,50 @@ const DASHBOARD_HTML: &str = r##"<!DOCTYPE html>
     </div>
   </div>
 </div>
+</div>
 
 <script>
 let lastLogCount = 0;
 
+function showLogin(message = '') {
+  document.getElementById('loginGate').style.display = 'block';
+  document.getElementById('adminApp').style.display = 'none';
+  document.getElementById('loginError').textContent = message;
+}
+function showAdmin() {
+  document.getElementById('loginGate').style.display = 'none';
+  document.getElementById('adminApp').style.display = 'block';
+}
+async function loginAdmin(event) {
+  event.preventDefault();
+  const error = document.getElementById('loginError');
+  error.textContent = 'Проверка пароля…';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({password: document.getElementById('loginPassword').value})
+    });
+    const data = await res.json();
+    if (!res.ok) { error.textContent = data.reply || 'Не удалось войти'; return; }
+    document.getElementById('loginPassword').value = '';
+    showAdmin();
+    pollState(); pollSessions();
+  } catch (e) { error.textContent = 'Ошибка связи: ' + e; }
+}
+async function logoutAdmin() {
+  await fetch('/api/logout', {method: 'POST'}).catch(() => {});
+  showLogin('');
+}
+
 async function sendCmd(command) {
-  const token = document.getElementById('adminToken').value || '';
   try {
     const res = await fetch('/api/command', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ command, token })
+      body: JSON.stringify({ command })
     });
     const data = await res.json();
+    if (res.status === 401) { showLogin('Сессия завершена. Войдите снова.'); return; }
     document.getElementById('cmdReply').textContent = data.reply || 'Выполнено';
     pollState();
   } catch (e) {
@@ -563,7 +778,9 @@ function drawRadar(radar) {
 async function pollState() {
   try {
     const res = await fetch('/api/state');
+    if (res.status === 401) { showLogin(''); return; }
     const st = await res.json();
+    showAdmin();
     document.getElementById('srvName').textContent = 'WORMS 3D — ' + (st.server_name || 'Сервер');
     const phaseMap = { Lobby: 'В лобби', InMatch: 'Идёт 3D-бой', PostMatch: 'Финал раунда' };
     document.getElementById('phaseBadge').textContent = phaseMap[st.phase] || st.phase;
