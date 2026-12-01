@@ -8,6 +8,7 @@
 # Секреты и локальная конфигурация
 .env
 .env.*
+server.env
 !.env.example
 *.pem
 *.key
