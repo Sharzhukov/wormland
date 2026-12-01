@@ -1,0 +1,43 @@
+name: Client bundles
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: macos-arm64
+            script: bash scripts/package.sh
+            file: dist/*.zip
+          - os: windows-2022
+            name: windows-x64
+            script: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/package.ps1
+            file: dist/*.zip
+          - os: ubuntu-22.04
+            name: linux-amd64
+            script: bash scripts/package.sh
+            file: dist/*.deb
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential dpkg-dev pkg-config libasound2-dev libudev-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libwayland-dev libxkbcommon-dev
+      - name: Build package
+        run: ${{ matrix.script }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Wormland-${{ matrix.name }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error

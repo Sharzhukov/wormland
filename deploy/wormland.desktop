@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Wormland
+Exec=worms3d
+Icon=wormland
+Terminal=false
+Categories=Game;

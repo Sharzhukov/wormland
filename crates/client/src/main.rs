@@ -1,3 +1,5 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod audio;
 mod mesh_gen;
 mod net_client;
@@ -38,7 +40,7 @@ fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Worms 3D: Archipelago Wars — Битва Островов (До 10 игроков)".to_string(),
+                title: "Wormland — Битва островов".to_string(),
                 resolution: WindowResolution::new(1500.0, 900.0),
                 present_mode: bevy::window::PresentMode::AutoVsync,
                 ..default()

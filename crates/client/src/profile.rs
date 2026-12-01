@@ -76,19 +76,39 @@ impl Default for PlayerProfile {
 }
 
 impl PlayerProfile {
+    fn legacy_save_path() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../saves/profile.json")
+    }
+
     fn save_path() -> PathBuf {
-        let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        p.pop(); // crates
-        p.pop(); // workspace root
-        p.push("saves");
-        let _ = fs::create_dir_all(&p);
-        p.push("profile.json");
-        p
+        use std::env;
+        let home = || env::var_os("HOME").map(PathBuf::from);
+        let directory = if cfg!(target_os = "windows") {
+            env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        } else if cfg!(target_os = "macos") {
+            home().map(|path| path.join("Library/Application Support"))
+        } else {
+            env::var_os("XDG_DATA_HOME").filter(|path| !path.is_empty()).map(PathBuf::from)
+                .or_else(|| home().map(|path| path.join(".local/share")))
+        };
+        let Some(directory) = directory else {
+            return Self::legacy_save_path();
+        };
+        let directory = directory.join("Wormland");
+        let _ = fs::create_dir_all(&directory);
+        directory.join("profile.json")
     }
 
     pub fn load_or_default() -> Self {
         let path = Self::save_path();
-        if let Ok(bytes) = fs::read(&path) {
+        let (bytes, migrated) = match fs::read(&path) {
+            Ok(bytes) => (Ok(bytes), false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (fs::read(Self::legacy_save_path()), true)
+            }
+            Err(error) => (Err(error), false),
+        };
+        if let Ok(bytes) = bytes {
             if let Ok(mut prof) = serde_json::from_slice::<PlayerProfile>(&bytes) {
                 // Гарантируем, что базовые бесплатные предметы всегда разблокированы
                 prof.owned_items.insert(HatSkin::None.id_key().to_string());
@@ -99,6 +119,9 @@ impl PlayerProfile {
                     .insert(WeaponSkin::MilitaryOlive.id_key().to_string());
                 prof.owned_items
                     .insert(GraveSkin::StoneCross.id_key().to_string());
+                if migrated {
+                    prof.save();
+                }
                 return prof;
             }
         }

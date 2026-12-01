@@ -133,7 +133,7 @@ fn nonempty(value: &str) -> Option<String> {
 fn apply_commercial_theme(ctx: &egui::Context) {
     let mut vis = egui::Visuals::dark();
     vis.window_rounding = Rounding::same(12.0);
-    vis.window_fill = Color32::from_rgba_unmultiplied(13, 20, 35, 242);
+    vis.window_fill = Color32::from_rgb(17, 24, 39);
     vis.panel_fill = Color32::from_rgba_unmultiplied(11, 17, 30, 236);
     vis.widgets.noninteractive.bg_fill = Color32::from_rgb(20, 30, 50);
     vis.widgets.inactive.bg_fill = Color32::from_rgb(25, 38, 63);
@@ -142,6 +142,9 @@ fn apply_commercial_theme(ctx: &egui::Context) {
     vis.widgets.hovered.rounding = Rounding::same(8.0);
     vis.widgets.active.bg_fill = Color32::from_rgb(16, 134, 206);
     vis.widgets.active.rounding = Rounding::same(8.0);
+    vis.widgets.inactive.fg_stroke.color = Color32::from_rgb(221, 232, 246);
+    vis.widgets.hovered.fg_stroke.color = Color32::WHITE;
+    vis.widgets.active.fg_stroke.color = Color32::WHITE;
     ctx.set_visuals(vis);
 }
 
@@ -786,7 +789,7 @@ fn draw_main_menu(
             if ui
                 .add_sized(
                     [452.0, 44.0],
-                    egui::Button::new(RichText::new("СПИСОК СЕРВЕРОВ И СЕССИЙ").size(15.0).strong())
+                    egui::Button::new(RichText::new("ПУБЛИЧНЫЕ ЛОББИ").size(15.0).strong())
                         .fill(Color32::from_rgb(72, 78, 145)),
                 )
                 .clicked()
@@ -1114,7 +1117,7 @@ fn draw_server_browser(
     profile: &PlayerProfile,
     audio: &GameAudio,
 ) {
-    egui::Window::new("СЕТЕВАЯ ИГРА — СПИСОК СЕРВЕРОВ")
+    egui::Window::new("ПУБЛИЧНЫЕ ЛОББИ")
         .anchor(Align2::CENTER_CENTER, EguiVec2::ZERO)
         .resizable(true)
         .collapsible(false)
@@ -1125,20 +1128,14 @@ fn draw_server_browser(
                     audio.trigger(|a| a.ui_click = 1.0);
                     net.request_directory_sessions(&ui_state.directory_url_input);
                 }
-                if ui.button("Создать сервер").clicked() {
-                    audio.trigger(|a| a.ui_click = 1.0);
-                    ui_state.detected_ips = detect_network_endpoints();
-                    match_state.screen = ScreenState::HostSetup;
-                }
                 if ui.button("Подключиться по имени / адресу").clicked() {
                     audio.trigger(|a| a.ui_click = 1.0);
                     match_state.screen = ScreenState::JoinServer;
                 }
             });
-            ui.label("Локальная сеть/Radmin — кнопка в главном меню. VPS-сессии работают через общий серверный пул.");
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Название новой VPS-сессии:");
+                    ui.label("Название лобби");
                     ui.add(
                         egui::TextEdit::singleline(&mut ui_state.remote_session_name)
                             .desired_width(250.0)
@@ -1146,7 +1143,7 @@ fn draw_server_browser(
                     );
                     if ui
                         .add_enabled(
-                            !net.remote_create_loading,
+                            !net.remote_create_loading && !ui_state.remote_session_name.trim().is_empty(),
                             egui::Button::new(if net.remote_create_loading {
                                 "Запускаю…"
                             } else {
@@ -1162,7 +1159,6 @@ fn draw_server_browser(
                         );
                     }
                 });
-                ui.label("На VPS одновременно доступно ограниченное число игровых мест.");
             });
             ui.separator();
             if net.directory_loading {

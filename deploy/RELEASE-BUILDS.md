@@ -1,53 +1,23 @@
-# Сборки Worms 3D для Windows, macOS и Linux
+# Сборка клиента Wormland
 
-Для публикации стабильнее собирать игру непосредственно на каждой целевой ОС. Так компилятор использует её системный линкер и библиотеки. Выполняйте команды из корня проекта.
+Установите Rust через rustup, клонируйте репозиторий и выполняйте команды из его корня. Пакеты появятся в `dist/`. GitHub Actions собирает пакеты для трёх ОС и прикрепляет их к запуску **Client bundles**.
 
-## Windows 10/11 (рекомендуемый MSVC)
+| ОС | Команда | Результат |
+|---|---|---|
+| macOS, Apple Silicon или Intel | `bash scripts/package.sh` | `Wormland.app` и ZIP для архитектуры текущей сборки |
+| Windows x64 | `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | `Wormland.exe` со встроенной иконкой и ZIP |
+| Ubuntu / Debian | `bash scripts/package.sh` | пакет `.deb` с иконкой и ярлыком в меню приложений |
 
-Установите Rust через rustup и Visual Studio Build Tools с нагрузкой **Desktop development with C++**. Затем в PowerShell:
+На macOS нужны Xcode Command Line Tools (`xcode-select --install`). Пакет подписывается локальной подписью ad hoc. Для публичной загрузки с обычным запуском через Gatekeeper нужны подпись Developer ID и нотаризация Apple.
 
-```powershell
-rustup target add x86_64-pc-windows-msvc
-cargo build --release --workspace --target x86_64-pc-windows-msvc
-```
+На Windows нужны Visual Studio Build Tools с компонентом **Desktop development with C++** и цель Rust `rustup target add x86_64-pc-windows-msvc`.
 
-Файлы клиента и игрового сервера: `target\x86_64-pc-windows-msvc\release\worms3d.exe` и `worms3d-server.exe`. Не выбирайте GNU target, если не установлен MinGW-w64: Rust для `x86_64-pc-windows-gnu` вызывает `dlltool.exe`, который должен быть в `PATH`. Для обычной сборки Windows MSVC проще.
-
-## macOS Apple Silicon
-
-В терминале установите Xcode Command Line Tools (`xcode-select --install`), затем:
+На Ubuntu / Debian установите зависимости:
 
 ```sh
-rustup target add aarch64-apple-darwin
-cargo build --release --workspace --target aarch64-apple-darwin
+sudo apt-get install build-essential dpkg-dev pkg-config libasound2-dev libudev-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libwayland-dev libxkbcommon-dev
 ```
 
-Выходные файлы лежат в `target/aarch64-apple-darwin/release/`.
+Пакет Linux устанавливается командой `sudo apt install ./dist/wormland_1.0.0_amd64.deb`. Используйте имя файла, полученное при сборке. Для графики нужен рабочий Vulkan драйвер. Пакет рассчитан на систему сборки или совместимую с ней по версиям системных библиотек.
 
-## macOS Intel
-
-```sh
-rustup target add x86_64-apple-darwin
-cargo build --release --workspace --target x86_64-apple-darwin
-```
-
-Выходные файлы лежат в `target/x86_64-apple-darwin/release/`.
-
-## Linux x86_64
-
-На Linux установите Rust и системные библиотеки, необходимые Bevy/winit и audio backend (в Ubuntu/Debian обычно нужны `build-essential`, `pkg-config`, `libasound2-dev`, `libudev-dev`, `libx11-dev`, `libxi-dev`, `libxcursor-dev`, `libxrandr-dev`, `libxinerama-dev`, `libwayland-dev`, `libxkbcommon-dev`). Затем:
-
-```sh
-rustup target add x86_64-unknown-linux-gnu
-cargo build --release --workspace --target x86_64-unknown-linux-gnu
-```
-
-Выходные файлы лежат в `target/x86_64-unknown-linux-gnu/release/`.
-
-## Что передавать игрокам
-
-- Клиент: `worms3d` / `worms3d.exe`.
-- Игровой сервер: `worms3d-server` / `worms3d-server.exe`.
-- Каталог сессий на Linux VPS: `worms3d-directory`.
-
-Каждая ОС требует отдельного бинарника. После сборки запускайте клиент на целевой ОС один раз и проверьте запуск через меню до публикации архива.
+Для VPS собирайте серверные бинарники отдельно командой `cargo build --locked --release -p worms3d-directory -p worms3d-server`. Они появятся в `target/release/`.
