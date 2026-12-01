@@ -15,7 +15,7 @@ const MAX_CONNECTIONS: usize = 64;
 const SESSION_TTL: Duration = Duration::from_secs(90);
 const CREATE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_CREATES_PER_WINDOW: u8 = 2;
-const EMPTY_SESSION_TTL: Duration = Duration::from_secs(10 * 60);
+const EMPTY_SESSION_TTL: Duration = Duration::from_secs(30);
 const MAX_SESSION_AGE: Duration = Duration::from_secs(4 * 60 * 60);
 
 #[derive(Default)]
@@ -30,7 +30,6 @@ struct ManagedSession {
     handle: ServerHandle,
     port: u16,
     started_at: Instant,
-    last_nonempty: Instant,
 }
 
 #[derive(Deserialize)]
@@ -48,7 +47,6 @@ struct HostingConfig {
     port_start: u16,
     port_end: u16,
     max_remote_sessions: usize,
-    directory_url: String,
 }
 
 fn main() {
@@ -59,7 +57,6 @@ fn main() {
         port_start: env_u16("WORMS3D_PORT_START", 7800),
         port_end: env_u16("WORMS3D_PORT_END", 7809),
         max_remote_sessions: env_usize("WORMS3D_MAX_REMOTE_SESSIONS", 2).clamp(1, 10),
-        directory_url: format!("http://{}", bind),
     };
     let listener = TcpListener::bind(&bind).unwrap_or_else(|e| {
         eprintln!("Не удалось открыть каталог сессий {}: {}", bind, e);
@@ -70,18 +67,11 @@ fn main() {
         .expect("nonblocking listener");
     let registry = Arc::new(Registry::default());
     let cleaner_registry = Arc::clone(&registry);
-    let cleaner_hosting = HostingConfig {
-        game_host: hosting.game_host.clone(),
-        port_start: hosting.port_start,
-        port_end: hosting.port_end,
-        max_remote_sessions: hosting.max_remote_sessions,
-        directory_url: hosting.directory_url.clone(),
-    };
     thread::Builder::new()
         .name("worms3d-session-cleaner".into())
         .spawn(move || loop {
-            thread::sleep(Duration::from_secs(20));
-            cleanup_sessions(&cleaner_registry, &cleaner_hosting);
+            thread::sleep(Duration::from_secs(1));
+            cleanup_sessions(&cleaner_registry);
         })
         .expect("session cleaner thread");
 
@@ -104,7 +94,6 @@ fn main() {
                     port_start: hosting.port_start,
                     port_end: hosting.port_end,
                     max_remote_sessions: hosting.max_remote_sessions,
-                    directory_url: hosting.directory_url.clone(),
                 };
                 thread::spawn(move || {
                     handle(stream, Arc::clone(&registry), hosting);
@@ -178,7 +167,11 @@ fn handle(mut stream: TcpStream, registry: Arc<Registry>, hosting: HostingConfig
         ("GET", "/api/sessions") => {
             let mut sessions = registry.sessions.lock().unwrap();
             sessions.retain(|_, (_, seen)| seen.elapsed() < SESSION_TTL);
-            let mut list: Vec<PublicSession> = sessions.values().map(|(s, _)| s.clone()).collect();
+            let mut list: Vec<PublicSession> = sessions
+                .values()
+                .filter(|(s, _)| s.players_online > 0)
+                .map(|(s, _)| s.clone())
+                .collect();
             list.sort_by(|a, b| {
                 a.server_name
                     .to_lowercase()
@@ -257,6 +250,15 @@ fn handle(mut stream: TcpStream, registry: Arc<Registry>, hosting: HostingConfig
                     b"invalid session fields",
                 );
             }
+            let managed = registry.managed.lock().unwrap();
+            if managed.contains_key(&session.session_id) || managed.contains_key(&session.address) {
+                return response(
+                    &mut stream,
+                    "409 Conflict",
+                    "text/plain",
+                    b"managed session",
+                );
+            }
             let mut sessions = registry.sessions.lock().unwrap();
             sessions.retain(|_, (_, seen)| seen.elapsed() < SESSION_TTL);
             if !sessions.contains_key(&session.session_id) && sessions.len() >= MAX_SESSIONS {
@@ -291,7 +293,6 @@ fn create_session(
     }
 
     let mut managed = registry.managed.lock().unwrap();
-    managed.retain(|_, slot| !slot.handle.is_finished());
     if managed.len() >= hosting.max_remote_sessions {
         return Err("Все места для серверов заняты. Попробуйте позже.".into());
     }
@@ -310,8 +311,6 @@ fn create_session(
             initial_settings: settings.clone(),
             quiet_stdout: true,
             allow_port_fallback: false,
-            directory_url: Some(hosting.directory_url.clone()),
-            public_addr: Some(address.clone()),
             ..ServerConfig::default()
         };
         let handle = match spawn_server(config) {
@@ -345,7 +344,6 @@ fn create_session(
                 handle,
                 port,
                 started_at: now,
-                last_nonempty: now,
             },
         );
         return Ok(session);
@@ -353,57 +351,38 @@ fn create_session(
     Err("Свободные игровые порты закончились. Попробуйте позже.".into())
 }
 
-fn cleanup_sessions(registry: &Arc<Registry>, hosting: &HostingConfig) {
+fn cleanup_sessions(registry: &Registry) {
     let now = Instant::now();
     let mut managed = registry.managed.lock().unwrap();
-    let expired: Vec<String> = managed
-        .iter_mut()
-        .filter_map(|(id, slot)| {
-            let player_count = slot
-                .handle
-                .dashboard_state
-                .lock()
-                .map(|state| state.players.iter().filter(|p| !p.is_bot).count())
-                .unwrap_or(0);
-            if player_count > 0 {
-                slot.last_nonempty = now;
+    managed.retain(|id, slot| {
+        let state = slot.handle.dashboard_state.lock().unwrap();
+        let has_host = state.players.iter().any(|p| p.is_host && !p.is_bot);
+        let expired = slot.handle.is_finished()
+            || slot.started_at.elapsed() >= MAX_SESSION_AGE
+            || (!has_host
+                && (state.had_human_host || slot.started_at.elapsed() >= EMPTY_SESSION_TTL));
+        let mut sessions = registry.sessions.lock().unwrap();
+        if expired {
+            sessions.remove(id);
+        } else if let Some((session, seen)) = sessions.get_mut(id) {
+            if !state.server_name.is_empty() {
+                session.server_name = state.server_name.clone();
+                session.phase = state.phase;
+                session.mode = state.settings.mode;
+                session.biome = state.settings.biome;
+                session.arena_layout = state.settings.arena_layout;
+                session.players_online = state.players.iter().filter(|p| !p.is_bot).count();
+                session.max_players = state.settings.max_players;
             }
-            (slot.handle.is_finished()
-                || now.duration_since(slot.started_at) >= MAX_SESSION_AGE
-                || (player_count == 0
-                    && now.duration_since(slot.last_nonempty) >= EMPTY_SESSION_TTL))
-                .then(|| id.clone())
-        })
-        .collect();
-    for id in expired {
-        if let Some(mut slot) = managed.remove(&id) {
-            eprintln!("Завершается пустая или просроченная сессия {}", id);
+            *seen = now;
+        }
+        drop(sessions);
+        drop(state);
+        if expired {
             slot.handle.shutdown();
-            registry.sessions.lock().unwrap().remove(&id);
         }
-    }
-    let mut sessions = registry.sessions.lock().unwrap();
-    sessions.retain(|_, (_, seen)| seen.elapsed() < SESSION_TTL);
-    if managed.len() < hosting.max_remote_sessions && hosting.port_start <= hosting.port_end {
-        // Cleanup also refreshes managed sessions from each server's live dashboard snapshot.
-        for (id, slot) in managed.iter() {
-            if let Ok(state) = slot.handle.dashboard_state.lock() {
-                if state.server_name.is_empty() {
-                    continue;
-                }
-                if let Some((session, seen)) = sessions.get_mut(id) {
-                    session.server_name = state.server_name.clone();
-                    session.phase = state.phase;
-                    session.mode = state.settings.mode;
-                    session.biome = state.settings.biome;
-                    session.arena_layout = state.settings.arena_layout;
-                    session.players_online = state.players.len();
-                    session.max_players = state.settings.max_players;
-                    *seen = now;
-                }
-            }
-        }
-    }
+        !expired
+    });
 }
 
 fn allow_create(registry: &Registry, ip: IpAddr) -> bool {

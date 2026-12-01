@@ -100,7 +100,8 @@ impl GameNetResource {
         if let Some(result) = result {
             self.directory_loading = false;
             match result {
-                Ok(sessions) => {
+                Ok(mut sessions) => {
+                    sessions.retain(|session| session.players_online > 0);
                     self.directory_sessions = sessions;
                     self.directory_error = None;
                 }

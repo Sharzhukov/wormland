@@ -1337,6 +1337,21 @@ fn spawn_weapon_3d(
                             .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
                         ..default()
                     });
+                    for z in [-0.31, 0.30] {
+                        wp.spawn(PbrBundle {
+                            mesh: meshes.add(Cylinder::new(0.125, 0.065)),
+                            material: acc_mat.clone(),
+                            transform: Transform::from_xyz(0.05, 0.06, z)
+                                .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+                            ..default()
+                        });
+                    }
+                    wp.spawn(PbrBundle {
+                        mesh: meshes.add(Cuboid::new(0.11, 0.16, 0.20)),
+                        material: acc_mat.clone(),
+                        transform: Transform::from_xyz(0.05, -0.07, 0.19),
+                        ..default()
+                    });
                     wp.spawn(PbrBundle {
                         mesh: meshes.add(Torus::new(0.10, 0.14)),
                         material: acc_mat,
@@ -1353,6 +1368,17 @@ fn spawn_weapon_3d(
                         transform: Transform::from_xyz(0.04, 0.0, barrel_len * 0.35),
                         ..default()
                     });
+                    for (size, position) in [
+                        (Vec3::new(0.14, 0.16, 0.24), Vec3::new(0.04, -0.025, 0.12)),
+                        (Vec3::new(0.12, 0.17, 0.18), Vec3::new(0.04, -0.035, -0.12)),
+                    ] {
+                        wp.spawn(PbrBundle {
+                            mesh: meshes.add(Cuboid::new(size.x, size.y, size.z)),
+                            material: acc_mat.clone(),
+                            transform: Transform::from_translation(position),
+                            ..default()
+                        });
+                    }
                     if weapon == WeaponId::SniperRifle {
                         wp.spawn(PbrBundle {
                             mesh: meshes.add(Cylinder::new(0.035, 0.32)),
@@ -1667,7 +1693,7 @@ pub fn sync_dynamic_3d_entities_system(
 
     // Прыгающий маркер над активным червячком + 3D-кольцо запаса ходьбы у его ног!
     for (mut btr, mut bvis) in &mut beacon_q {
-        if let Some(awp) = active_worm_pos_opt {
+        if let Some(awp) = active_worm_pos_opt.filter(|_| cam_ctrl.mode != MatchCamMode::ThirdPersonAim) {
             *bvis = Visibility::Visible;
             btr.translation = awp + Vec3::new(0.0, 2.25 + (t * 4.5).sin() * 0.18, 0.0);
             btr.rotation = Quat::from_rotation_x(std::f32::consts::PI) * Quat::from_rotation_y(t * 2.2);
@@ -2165,7 +2191,13 @@ pub fn handle_input_and_camera_system(
         } else {
             cam_ctrl.focus
         };
-        let eye_pos = cam_ctrl.focus + cam_offset;
+        let shoulder = if cam_ctrl.mode == MatchCamMode::ThirdPersonAim && is_my_turn {
+            Vec3::new(-match_state.local_yaw.cos(), 0.0, match_state.local_yaw.sin()) * 1.45
+                + Vec3::Y * 0.65
+        } else {
+            Vec3::ZERO
+        };
+        let eye_pos = cam_ctrl.focus + cam_offset + shoulder;
         let diff = look_target - eye_pos;
         if diff.length_squared() > 0.01 {
             let dir = diff.normalize();

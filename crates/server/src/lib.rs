@@ -81,6 +81,8 @@ pub struct AdminCommandReq {
 /// Живой снимок состояния сервера для Веб-панели управления (`GET /api/state`)
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct WebDashboardState {
+    #[serde(default)]
+    pub had_human_host: bool,
     pub server_name: String,
     pub directory_url: Option<String>,
     pub game_port: u16,
@@ -297,7 +299,7 @@ pub fn spawn_server(config: ServerConfig) -> Result<ServerHandle, String> {
                             mode: state.settings.mode,
                             biome: state.settings.biome,
                             arena_layout: state.settings.arena_layout,
-                            players_online: state.players.len(),
+                            players_online: state.players.iter().filter(|p| !p.is_bot).count(),
                             max_players: state.settings.max_players,
                             protocol_version: PROTOCOL_VERSION,
                         };
@@ -1774,7 +1776,10 @@ impl ServerCore {
             }
         });
 
+        let had_human_host = guard.had_human_host
+            || self.players.iter().any(|p| p.is_host && !p.is_bot);
         *guard = WebDashboardState {
+            had_human_host,
             server_name: self.settings.server_name.clone(),
             directory_url: self.config.directory_url.clone(),
             game_port: self.game_port,

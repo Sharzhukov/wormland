@@ -54,6 +54,8 @@ pub struct UiState {
     pub join_addr_input: String,
     pub directory_url_input: String,
     pub remote_session_name: String,
+    last_directory_refresh: Option<std::time::Instant>,
+    show_combat_details: bool,
     pub fav_title_input: String,
 
     // Лобби, справка и чат
@@ -92,6 +94,8 @@ impl Default for UiState {
             join_addr_input: "game.clashcloud.dev".to_string(),
             directory_url_input: std::env::var("WORMS3D_DIRECTORY_URL")
                 .unwrap_or_else(|_| DEFAULT_DIRECTORY_URL.to_string()),
+            last_directory_refresh: None,
+            show_combat_details: true,
             remote_session_name: "Сервер игрока".to_string(),
             fav_title_input: "Сервер Друзей".to_string(),
             lobby_nick_edit: String::new(),
@@ -364,6 +368,14 @@ pub fn render_ui_system(
     }
     net.poll_probe_results();
     net.poll_directory_sessions();
+    if match_state.screen == ScreenState::ServerBrowser {
+        if ui_state.last_directory_refresh.map_or(true, |last| last.elapsed().as_secs() >= 3) {
+            net.request_directory_sessions(&ui_state.directory_url_input);
+            ui_state.last_directory_refresh = Some(std::time::Instant::now());
+        }
+    } else {
+        ui_state.last_directory_refresh = None;
+    }
     if let Some(result) = net.poll_remote_session() {
         match result {
             Ok(session) => match net.connect_to_server(
@@ -1111,7 +1123,7 @@ fn draw_server_browser(
             ui.horizontal(|ui| {
                 if ui.button("Обновить список").clicked() {
                     audio.trigger(|a| a.ui_click = 1.0);
-                    net.request_directory_sessions(DEFAULT_DIRECTORY_URL);
+                    net.request_directory_sessions(&ui_state.directory_url_input);
                 }
                 if ui.button("Создать сервер").clicked() {
                     audio.trigger(|a| a.ui_click = 1.0);
@@ -1145,7 +1157,7 @@ fn draw_server_browser(
                     {
                         audio.trigger(|a| a.ui_click = 1.0);
                         net.request_remote_session(
-                            DEFAULT_DIRECTORY_URL,
+                            &ui_state.directory_url_input,
                             &ui_state.remote_session_name,
                         );
                     }
@@ -2350,11 +2362,17 @@ fn draw_in_match_hud(
     let my_pid = net.my_player_id();
     let is_host = net.am_i_host();
 
+    let focused_aim = cam_ctrl.mode == MatchCamMode::ThirdPersonAim
+        && (match_state.charging_power || ctx.input(|i| i.pointer.secondary_down()));
+    let show_combat_details = ui_state.show_combat_details && !focused_aim
+        || ctx.input(|i| i.key_down(egui::Key::F3));
+
     // 1. 3D-проекция имён, здоровья и всплывающего урона прямо над червячками!
     if let (Ok((camera, cam_gt)), Some(snap)) = (cam_q.get_single(), &match_state.snapshot) {
         let painter = ctx.layer_painter(egui::LayerId::background());
+        let mut labels: Vec<Rect> = Vec::new();
         for w in &snap.worms {
-            if !w.alive {
+            if !show_combat_details || !w.alive {
                 continue;
             }
             let head_world = Vec3::from_array(w.pos) + Vec3::new(0.0, 1.85, 0.0);
@@ -2368,6 +2386,10 @@ fn draw_in_match_hud(
 
                 let rect =
                     Rect::from_center_size(Pos2::new(vp.x, vp.y), EguiVec2::new(112.0, 30.0));
+                if labels.iter().any(|other| other.intersects(rect)) {
+                    continue;
+                }
+                labels.push(rect);
                 painter.rect_filled(rect, 6.0, Color32::from_rgba_unmultiplied(8, 12, 22, 200));
                 painter.text(
                     Pos2::new(vp.x, vp.y - 6.0),
@@ -2392,7 +2414,7 @@ fn draw_in_match_hud(
             }
         }
 
-        for ft in &match_state.floating_texts {
+        for ft in match_state.floating_texts.iter().filter(|_| show_combat_details) {
             if let Some(vp) = camera.world_to_viewport(cam_gt, ft.world_pos) {
                 painter.text(
                     Pos2::new(vp.x, vp.y),
@@ -2412,6 +2434,8 @@ fn draw_in_match_hud(
             if ui.button("Меню [Esc]").clicked() {
                 ui_state.show_esc_menu = !ui_state.show_esc_menu;
             }
+            ui.checkbox(&mut ui_state.show_combat_details, "Метки [F3]")
+                .on_hover_text("Удерживайте F3, чтобы показать метки даже при прицеливании");
             if ui.button("Чат").clicked() {
                 ui_state.show_ingame_chat = !ui_state.show_ingame_chat;
             }
@@ -2535,7 +2559,7 @@ fn draw_in_match_hud(
 
     if match_state.charging_power {
         egui::Area::new(egui::Id::new("power_charge_hud"))
-            .anchor(Align2::CENTER_CENTER, EguiVec2::new(0.0, 95.0))
+            .anchor(Align2::CENTER_CENTER, EguiVec2::new(0.0, 145.0))
             .show(ctx, |ui| {
                 egui::Frame::window(&ctx.style()).show(ui, |ui| {
                     ui.label(
