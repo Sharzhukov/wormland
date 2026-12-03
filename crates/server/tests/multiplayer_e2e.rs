@@ -27,13 +27,25 @@ fn read_until_packet<F: Fn(&ServerPacket) -> bool>(
     None
 }
 
+fn web_request(port: u16, request: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    response
+}
+
 #[test]
 fn ten_players_duplicate_guard_web_panel_and_match_sync_work_e2e() {
+    const TEST_PASSWORD: &str = "local-test-password";
     let cfg = ServerConfig {
         game_bind: "127.0.0.1:0".to_string(),
         web_bind: "127.0.0.1:0".to_string(),
         ui_mode: ServerUiMode::Both,
-        admin_token: Some("secret123".to_string()),
+        admin_token: Some(TEST_PASSWORD.to_string()),
         initial_settings: MatchSettings::default(),
         quiet_stdout: true,
         allow_port_fallback: true,
@@ -147,32 +159,57 @@ fn ten_players_duplicate_guard_web_panel_and_match_sync_work_e2e() {
                 let _ = srv.execute_command("add_bot pro").unwrap();
             }
 
-            // Проверяем HTTP Веб-панель
-            {
-                let mut http = TcpStream::connect(format!("127.0.0.1:{}", web_port)).unwrap();
-                http.write_all(b"GET /api/state HTTP/1.1\r\nHost: localhost\r\n\r\n")
-                    .unwrap();
-                let mut resp = String::new();
-                http.read_to_string(&mut resp).unwrap();
-                assert!(resp.contains("200 OK"));
-                assert!(resp.contains("AlphaLeader"));
+            // The browser signs in before reading state or sending commands.
+            let login_body = serde_json::json!({ "password": TEST_PASSWORD }).to_string();
+            let login = web_request(
+                web_port,
+                &format!(
+                    "POST /api/login HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                    login_body.len(),
+                    login_body
+                ),
+            );
+            assert!(login.starts_with("HTTP/1.1 200 OK\r\n"));
+            let cookie = login
+                .lines()
+                .find_map(|line| line.strip_prefix("Set-Cookie: "))
+                .and_then(|value| value.split(';').next())
+                .filter(|value| value.starts_with("wormland_admin="))
+                .expect("Admin sign-in should set a session cookie");
+
+            let state = web_request(
+                web_port,
+                &format!("GET /api/state HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\n\r\n"),
+            );
+            assert!(state.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert!(state.contains("AlphaLeader"));
+
+            for stream in [&mut s1, &mut s2] {
+                send_packet(stream, &ClientPacket::SetReady { ready: true }).unwrap();
             }
+            read_until_packet(&mut s1, &mut r1, |packet| match packet {
+                ServerPacket::LobbyUpdated(lobby) => lobby
+                    .players
+                    .iter()
+                    .filter(|player| !player.is_bot && player.ready)
+                    .count() == 2,
+                _ => false,
+            })
+            .expect("Both network players should be marked ready");
 
             let _ = srv.execute_command("biome newyear").unwrap();
-            {
-                let body = r#"{"command":"start","token":"secret123"}"#;
-                let req = format!(
-                    "POST /api/command HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+            let body = r#"{"command":"start"}"#;
+            let response = web_request(
+                web_port,
+                &format!(
+                    "POST /api/command HTTP/1.1\r\nHost: localhost\r\nCookie: {cookie}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
                     body.len(),
                     body
-                );
-                let mut http = TcpStream::connect(format!("127.0.0.1:{}", web_port)).unwrap();
-                http.write_all(req.as_bytes()).unwrap();
-                let mut resp = String::new();
-                http.read_to_string(&mut resp).unwrap();
-                assert!(resp.contains("200 OK"));
-                assert!(resp.contains("\"ok\":true"));
-            }
+                ),
+            );
+            assert!(response.starts_with("HTTP/1.1 200 OK\r\n"));
+            assert!(response.contains("\"ok\":true"));
+            assert!(response.contains("Участников: 10"));
 
             let m1 = read_until_packet(&mut s1, &mut r1, |p| {
                 matches!(p, ServerPacket::MatchStarted(_))
