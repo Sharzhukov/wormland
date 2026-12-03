@@ -6,12 +6,22 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: wormland-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+
 jobs:
   bundle:
+    name: Verify and package (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
@@ -29,8 +39,9 @@ jobs:
             script: bash scripts/package.sh
             file: dist/*.deb
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Install Linux build dependencies
@@ -38,10 +49,74 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential dpkg-dev pkg-config libasound2-dev libudev-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxinerama-dev libwayland-dev libxkbcommon-dev
-      - name: Build package
+      - name: Print Rust toolchain
+        run: rustc --version --verbose
+      - name: Check all workspace targets
+        run: cargo check --locked --release --workspace --all-targets
+      - name: Run headless tests
+        run: cargo test --locked --release -p worms3d-shared -p worms3d-server -p worms3d-directory
+      - name: Build Linux server and directory
+        if: runner.os == 'Linux'
+        run: cargo build --locked --release -p worms3d-server -p worms3d-directory
+      - name: Build client package
         run: ${{ matrix.script }}
-      - uses: actions/upload-artifact@v4
+      - name: Verify Linux package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          packages=(dist/*.deb)
+          test "${#packages[@]}" -eq 1
+          test "$(dpkg-deb --field "${packages[0]}" Package)" = wormland
+          test "$(dpkg-deb --field "${packages[0]}" Architecture)" = amd64
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          dpkg-deb --extract "${packages[0]}" "$stage"
+          test -x "$stage/usr/bin/worms3d"
+          test -s "$stage/usr/share/applications/wormland.desktop"
+          test -s "$stage/usr/share/icons/hicolor/256x256/apps/wormland.png"
+      - name: Verify macOS app and archive
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          archives=(dist/*.zip)
+          test "${#archives[@]}" -eq 1
+          stage=$(mktemp -d)
+          trap 'rm -rf "$stage"' EXIT
+          ditto -x -k "${archives[0]}" "$stage"
+          app="$stage/Wormland.app"
+          test -x "$app/Contents/MacOS/worms3d"
+          test -s "$app/Contents/Resources/Wormland.icns"
+          test "$(lipo -archs "$app/Contents/MacOS/worms3d")" = arm64
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --verify --strict "$app"
+      - name: Verify Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem dist -Filter *.zip)
+          if ($archives.Count -ne 1) { throw 'Expected exactly one Windows ZIP.' }
+          $stage = Join-Path $env:RUNNER_TEMP 'wormland-package-check'
+          Expand-Archive -Path $archives[0].FullName -DestinationPath $stage
+          $exe = Get-Item (Join-Path $stage 'Wormland.exe')
+          if ($exe.Length -eq 0) { throw 'The packaged executable is empty.' }
+          if ((Get-FileHash $exe.FullName).Hash -ne (Get-FileHash 'dist/Wormland.exe').Hash) {
+            throw 'The archived executable differs from the built binary.'
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: Wormland-${{ matrix.name }}
           path: ${{ matrix.file }}
           if-no-files-found: error
+          retention-days: 14
+
+  required:
+    name: Wormland CI required
+    if: always()
+    needs: bundle
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all matrix jobs
+        env:
+          MATRIX_RESULT: ${{ needs.bundle.result }}
+        run: test "$MATRIX_RESULT" = success

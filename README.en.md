@@ -6,7 +6,7 @@ Wormland is a turn-based 3D game set on destructible islands. Play against bots 
 
 ## Install and build
 
-Download packages from a successful [Client bundles](https://github.com/Sharzhukov/wormland/actions/workflows/client-bundles.yml) run. Pull request artifacts are for testing; use a successful `main` run for downloads. To build locally, clone the repository and run the command for your OS from the repository root.
+Download packages from a successful [Client bundles](https://github.com/Sharzhukov/wormland/actions/workflows/client-bundles.yml) run. Pull request artifacts are for testing. Use [GitHub Releases](https://github.com/Sharzhukov/wormland/releases) for installation, or artifacts from a successful `main` run if no suitable release exists. To build locally, clone the repository and run the command for your OS from the repository root.
 
 | OS | Command | Output in `dist/` |
 | --- | --- | --- |
