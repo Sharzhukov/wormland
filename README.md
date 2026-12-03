@@ -6,11 +6,11 @@
 
 ## Установка и сборка
 
-Готовые пакеты прикрепляются к успешным запускам [Client bundles](https://github.com/Sharzhukov/wormland/actions/workflows/client-bundles.yml). Для локальной сборки клонируйте репозиторий и запустите команду из его корня.
+Готовые пакеты прикрепляются к успешным запускам [Client bundles](https://github.com/Sharzhukov/wormland/actions/workflows/client-bundles.yml). Пакеты из PR предназначены для проверки изменений; для установки используй артефакты успешного запуска ветки `main`. Для локальной сборки клонируйте репозиторий и запустите команду из его корня.
 
 | ОС | Команда | Файл в `dist/` |
 | --- | --- | --- |
-| macOS | `bash scripts/package.sh` | `Wormland.app` и ZIP |
+| macOS (CI: Apple Silicon) | `bash scripts/package.sh` | `Wormland.app` и ZIP |
 | Windows x64 | `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | `Wormland.exe` и ZIP |
 | Ubuntu / Debian | `bash scripts/package.sh` | Пакет `.deb` |
 
