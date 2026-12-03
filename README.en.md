@@ -6,11 +6,11 @@ Wormland is a turn-based 3D game set on destructible islands. Play against bots 
 
 ## Install and build
 
-Download packages from a successful [Client bundles](https://github.com/Sharzhukov/wormland/actions/workflows/client-bundles.yml) run. To build locally, clone the repository and run the command for your OS from the repository root.
+Download packages from a successful [Client bundles](https://github.com/Sharzhukov/wormland/actions/workflows/client-bundles.yml) run. Pull request artifacts are for testing; use a successful `main` run for downloads. To build locally, clone the repository and run the command for your OS from the repository root.
 
 | OS | Command | Output in `dist/` |
 | --- | --- | --- |
-| macOS | `bash scripts/package.sh` | `Wormland.app` and ZIP |
+| macOS (CI: Apple Silicon) | `bash scripts/package.sh` | `Wormland.app` and ZIP |
 | Windows x64 | `powershell -ExecutionPolicy Bypass -File scripts/package.ps1` | `Wormland.exe` and ZIP |
 | Ubuntu / Debian | `bash scripts/package.sh` | `.deb` package |
 
